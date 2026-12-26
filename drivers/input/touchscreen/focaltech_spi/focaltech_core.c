@@ -44,6 +44,12 @@
 #define FTS_SUSPEND_LEVEL 1 /* Early-suspend level */
 #endif
 #include "focaltech_core.h"
+#include <uapi/linux/sched/types.h>
+
+/**
+ * touch_task: Touchpanel IRQ Interrupt Thread
+ */
+static struct task_struct *touch_task = NULL;
 
 /*****************************************************************************
 * Private constant and macro definitions using #define
@@ -767,7 +773,14 @@ static irqreturn_t fts_irq_handler(int irq, void *data)
 {
 #if defined(CONFIG_PM) && FTS_PATCH_COMERR_PM
 	int ret = 0;
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
 	struct fts_ts_data *ts_data = fts_data;
+
+	if (unlikely(touch_task == NULL)) {
+		touch_task = current;
+		sched_setscheduler_nocheck(touch_task, SCHED_FIFO, &param);
+		pr_info("[moon]: Set Touchpanel work thread to SCHED_FIFO.\n");
+	}
 
 	touch_irq_boost();
 	if ((ts_data->suspended) && (ts_data->pm_suspend)) {
@@ -2531,6 +2544,7 @@ static int fts_ts_probe(struct spi_device *spi)
 {
 	int ret = 0;
 	struct fts_ts_data *ts_data = NULL;
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
 
 	FTS_INFO("Touch Screen(SPI BUS) driver prboe...");
 	spi->mode = SPI_MODE_0;
@@ -2539,6 +2553,19 @@ static int fts_ts_probe(struct spi_device *spi)
 	if (ret) {
 		FTS_ERROR("spi setup fail");
 		return ret;
+	}
+
+	/**
+	 * Set TouchPanel SPI-controller to SCHED_FIFO scheduler policy and increase scheduler priority
+	 */
+	if (spi->controller) {
+		ret = sched_setscheduler_nocheck(spi->controller->kworker->task, SCHED_FIFO, &param);
+		if (ret < 0) {
+			pr_info("[moon]: Set TouchPanel SPI-controller scheduler Failed\n");
+		} else {
+			pr_info("[moon]: Set TouchPanel SPI-controller thread [%d] to SCHED_FIFO.\n",
+				spi->controller->kworker->task->pid);
+		}
 	}
 
 	/* malloc memory for global struct variable */
