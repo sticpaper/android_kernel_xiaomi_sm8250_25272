@@ -15,10 +15,16 @@
 
 #include "himax_platform.h"
 #include "himax_common.h"
+#include <uapi/linux/sched/types.h>
 
 #if defined(HX_CONFIG_DRM)
 #include <drm/drm_notifier_mi.h>
 #endif
+
+/**
+ * touch_task: Touchpanel IRQ Interrupt Thread
+ */
+static struct task_struct *touch_task = NULL;
 
 int i2c_error_count;
 bool ic_boot_done;
@@ -918,6 +924,14 @@ static void himax_ts_isr_func(struct himax_ts_data *ts)
 
 irqreturn_t himax_ts_thread(int irq, void *ptr)
 {
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
+
+	if (unlikely(touch_task == NULL)) {
+		touch_task = current;
+		sched_setscheduler_nocheck(touch_task, SCHED_FIFO, &param);
+		pr_info("[moon]: Set Touchpanel work thread to SCHED_FIFO.\n");
+	}
+
 	himax_ts_isr_func((struct himax_ts_data *)ptr);
 
 	return IRQ_HANDLED;
@@ -1098,12 +1112,26 @@ int drm_notifier_callback(struct notifier_block *self, unsigned long event,
 int himax_chip_common_probe(struct spi_device *spi)
 {
 	struct himax_ts_data *ts;
+	struct sched_param param = { .sched_priority = MAX_RT_PRIO - 1 };
 	int ret = 0;
 
 	if (spi->master->flags & SPI_MASTER_HALF_DUPLEX) {
 		dev_err(&spi->dev, "%s: Full duplex not supported by host\n",
 			__func__);
 		return -EIO;
+	}
+
+	/**
+	 * Set TouchPanel SPI-controller to SCHED_FIFO scheduler policy and increase scheduler priority
+	 */
+	if (spi->controller) {
+		ret = sched_setscheduler_nocheck(spi->controller->kworker->task, SCHED_FIFO, &param);
+		if (ret < 0) {
+			pr_info("[moon]: Set TouchPanel SPI-controller scheduler Failed\n");
+		} else {
+			pr_info("[moon]: Set TouchPanel SPI-controller thread [%d] to SCHED_FIFO.\n",
+				spi->controller->kworker->task->pid);
+		}
 	}
 
 	g_xfer_data = kzalloc(BUS_RW_MAX_LEN, GFP_KERNEL);
